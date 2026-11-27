@@ -28,3 +28,20 @@ Get the latest `ClipVault.exe` from the [latest release](../../releases/tag/late
 
 - Unsigned app: Windows SmartScreen may warn on first run. Click "More info" -> "Run anyway".
 - History keeps the latest 500 unpinned items; pinned items are kept forever.
+
+## Settings (v2)
+
+Full control over the app: tray icon -> Settings, or the Settings button in the history window.
+
+- Theme: Dark or Light
+- Accent color for buttons (8 colors)
+- Window opacity (50-100%)
+- Font size (8-20)
+- Window width/height in pixels and list width in pixels
+- Always on top
+- Remember window position (it reopens exactly where you left it)
+- History limit (50-5000 items)
+- Show/hide timestamps
+- Run at Windows startup
+
+All settings are saved in `%AppData%\ClipVault\settings.json` and apply instantly.
