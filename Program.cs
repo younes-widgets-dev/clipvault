@@ -7,7 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
+using System.Web.Script.Serialization;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -23,10 +23,60 @@ namespace ClipVault
             using (var mutex = new Mutex(true, "ClipVaultSingleInstance", out createdNew))
             {
                 if (!createdNew) return;
-                ApplicationConfiguration.Initialize();
+                Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+                Settings.Load();
+                if (!Settings.Current.StartupInit) { TrayApp.SetStartup(true); Settings.Current.StartupInit = true; Settings.Save(); }
+                else if (TrayApp.StartupOn()) TrayApp.SetStartup(true);
+                Common.Slim.Start();
                 Application.Run(new TrayApp());
             }
         }
+    }
+
+
+    public static class Js
+    {
+        static JavaScriptSerializer S() { var j = new JavaScriptSerializer(); j.MaxJsonLength = int.MaxValue; j.RecursionLimit = 64; return j; }
+        static object Conv(object v, Type t)
+        {
+            if (v == null) return null;
+            if (t == typeof(DateTime)) return DateTime.Parse(v.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            if (t == typeof(int)) return Convert.ToInt32(v, CultureInfo.InvariantCulture);
+            if (t == typeof(bool)) return Convert.ToBoolean(v);
+            return Convert.ChangeType(v, t, CultureInfo.InvariantCulture);
+        }
+        static T Make<T>(Dictionary<string, object> d) where T : new()
+        {
+            T o = new T();
+            foreach (var pi in typeof(T).GetProperties())
+            {
+                object v; if (!d.TryGetValue(pi.Name, out v)) { foreach (var kv in d) if (string.Equals(kv.Key, pi.Name, StringComparison.OrdinalIgnoreCase)) { v = kv.Value; break; } }
+                if (v == null) continue;
+                try { pi.SetValue(o, Conv(v, pi.PropertyType), null); } catch { }
+            }
+            return o;
+        }
+        static Dictionary<string, object> Dict(object o)
+        {
+            var d = new Dictionary<string, object>();
+            foreach (var pi in o.GetType().GetProperties())
+            {
+                if (!pi.CanWrite) continue;
+                object v = pi.GetValue(o, null);
+                if (v is DateTime) v = ((DateTime)v).ToString("o", CultureInfo.InvariantCulture);
+                d[pi.Name] = v;
+            }
+            return d;
+        }
+        public static T Read<T>(string json) where T : new() { var d = S().DeserializeObject(json) as Dictionary<string, object>; return d == null ? default(T) : Make<T>(d); }
+        public static string Write(object o) { return S().Serialize(Dict(o)); }
+        public static List<T> ReadList<T>(string json) where T : new()
+        {
+            var r = new List<T>(); var a = S().DeserializeObject(json) as object[]; if (a == null) return r;
+            foreach (var x in a) { var d = x as Dictionary<string, object>; if (d != null) r.Add(Make<T>(d)); }
+            return r;
+        }
+        public static string WriteList<T>(List<T> l) { var a = new List<object>(); foreach (var e in l) a.Add(Dict(e)); return S().Serialize(a); }
     }
 
     public class AppSettings
@@ -44,6 +94,7 @@ namespace ClipVault
         public int LastY { get; set; } = -1;
         public int MaxItems { get; set; } = 500;
         public bool ShowTimestamps { get; set; } = true;
+        public bool StartupInit { get; set; } = false;
     }
 
     public static class Settings
@@ -58,7 +109,7 @@ namespace ClipVault
             {
                 Directory.CreateDirectory(Dir);
                 if (File.Exists(FilePath))
-                    Current = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+                    Current = Js.Read<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
             }
             catch { Current = new AppSettings(); }
         }
@@ -68,7 +119,7 @@ namespace ClipVault
             try
             {
                 var tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(Current));
+                File.WriteAllText(tmp, Js.Write(Current));
                 File.Copy(tmp, FilePath, true);
                 File.Delete(tmp);
             }
@@ -119,7 +170,7 @@ namespace ClipVault
             try
             {
                 if (File.Exists(DataFile))
-                    Entries = JsonSerializer.Deserialize<List<ClipEntry>>(File.ReadAllText(DataFile)) ?? new List<ClipEntry>();
+                    Entries = Js.ReadList<ClipEntry>(File.ReadAllText(DataFile));
             }
             catch { Entries = new List<ClipEntry>(); }
         }
@@ -129,7 +180,7 @@ namespace ClipVault
             try
             {
                 var tmp = DataFile + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(Entries));
+                File.WriteAllText(tmp, Js.WriteList(Entries));
                 File.Copy(tmp, DataFile, true);
                 File.Delete(tmp);
             }
@@ -139,7 +190,7 @@ namespace ClipVault
         public static string HashText(string t)
         {
             using (var sha = SHA256.Create())
-                return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(t)));
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(t))).Replace("-", "");
         }
 
         public static void Add(ClipEntry e)
@@ -320,14 +371,44 @@ namespace ClipVault
             catch { return false; }
         }
 
+        public static bool StartupOn()
+        {
+            try { using (var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", false)) return key != null && key.GetValue("ClipVault") != null; }
+            catch { return false; }
+        }
+
         public static void SetStartup(bool enable)
         {
             try
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true))
+                using (var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"))
                 {
-                    if (enable) key?.SetValue("ClipVault", "\"" + Application.ExecutablePath + "\"");
-                    else key?.DeleteValue("ClipVault", false);
+                    if (enable) key.SetValue("ClipVault", "\"" + Application.ExecutablePath + "\"");
+                    else key.DeleteValue("ClipVault", false);
+                }
+                if (enable)
+                {
+                    using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"))
+                        k.SetValue("ClipVault", new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, RegistryValueKind.Binary);
+                    using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize"))
+                        k.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord);
+                    string exe = Application.ExecutablePath;
+                    using (var k = Registry.CurrentUser.CreateSubKey(@"Software\ClipVault"))
+                    {
+                        if ((k.GetValue("TaskFor") as string) != exe)
+                        {
+                            k.SetValue("TaskFor", exe);
+                            ThreadPool.QueueUserWorkItem(_ =>
+                            {
+                                try
+                                {
+                                    var q = new System.Diagnostics.ProcessStartInfo("schtasks.exe", "/create /tn \"ClipVault_Logon\" /tr \"\\\"" + exe + "\\\"\" /sc onlogon /delay 0000:00 /rl limited /f");
+                                    q.CreateNoWindow = true; q.UseShellExecute = false; System.Diagnostics.Process.Start(q);
+                                }
+                                catch { }
+                            });
+                        }
+                    }
                 }
             }
             catch { }
@@ -343,6 +424,7 @@ namespace ClipVault
 
     public class SettingsForm : Form
     {
+        static int Cl(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
         public event Action? SettingsSaved;
         private ComboBox themeBox, accentBox;
         private NumericUpDown opacityNum, fontNum, widthNum, heightNum, listWidthNum, maxItemsNum;
@@ -389,22 +471,22 @@ namespace ClipVault
             accentBox.SelectedIndex = match >= 0 ? match : 0;
             addRow("Accent color", accentBox);
 
-            opacityNum = new NumericUpDown { Minimum = 50, Maximum = 100, Value = Math.Clamp(s.OpacityPct, 50, 100) };
+            opacityNum = new NumericUpDown { Minimum = 50, Maximum = 100, Value = Cl(s.OpacityPct, 50, 100) };
             addRow("Window opacity %", opacityNum);
 
-            fontNum = new NumericUpDown { Minimum = 8, Maximum = 20, Value = Math.Clamp(s.FontSize, 8, 20) };
+            fontNum = new NumericUpDown { Minimum = 8, Maximum = 20, Value = Cl(s.FontSize, 8, 20) };
             addRow("Font size", fontNum);
 
-            widthNum = new NumericUpDown { Minimum = 400, Maximum = 2000, Value = Math.Clamp(s.WindowWidth, 400, 2000) };
+            widthNum = new NumericUpDown { Minimum = 400, Maximum = 2000, Value = Cl(s.WindowWidth, 400, 2000) };
             addRow("Window width (px)", widthNum);
 
-            heightNum = new NumericUpDown { Minimum = 300, Maximum = 1400, Value = Math.Clamp(s.WindowHeight, 300, 1400) };
+            heightNum = new NumericUpDown { Minimum = 300, Maximum = 1400, Value = Cl(s.WindowHeight, 300, 1400) };
             addRow("Window height (px)", heightNum);
 
-            listWidthNum = new NumericUpDown { Minimum = 200, Maximum = 1000, Value = Math.Clamp(s.ListWidth, 200, 1000) };
+            listWidthNum = new NumericUpDown { Minimum = 200, Maximum = 1000, Value = Cl(s.ListWidth, 200, 1000) };
             addRow("List width (px)", listWidthNum);
 
-            maxItemsNum = new NumericUpDown { Minimum = 50, Maximum = 5000, Increment = 50, Value = Math.Clamp(s.MaxItems, 50, 5000) };
+            maxItemsNum = new NumericUpDown { Minimum = 50, Maximum = 5000, Increment = 50, Value = Cl(s.MaxItems, 50, 5000) };
             addRow("History limit (items)", maxItemsNum);
 
             topMostChk = new CheckBox { Text = "Always on top", Checked = s.AlwaysOnTop, AutoSize = true };
@@ -456,6 +538,7 @@ namespace ClipVault
 
     public class HistoryForm : Form
     {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, string l);
         private TextBox searchBox;
         private ListBox list;
         private TextBox preview;
@@ -523,7 +606,7 @@ namespace ClipVault
             var s = Settings.Current;
             float fs = s.FontSize;
             searchBox.Font = new Font("Segoe UI", fs + 1);
-            searchBox.PlaceholderText = "Search...";
+            SendMessage(searchBox.Handle, 0x1501, (IntPtr)1, "Search...");
             list.Font = new Font("Segoe UI", fs);
             list.Width = s.ListWidth;
             preview.Font = new Font("Segoe UI", fs + 1);
@@ -535,6 +618,7 @@ namespace ClipVault
             {
                 StartPosition = FormStartPosition.Manual;
                 Location = new Point(s.LastX, s.LastY);
+                try { Location = Common.Arrange.Clamp(this, Location); } catch { }
             }
             TopMost = s.AlwaysOnTop;
             Opacity = s.OpacityPct / 100.0;
