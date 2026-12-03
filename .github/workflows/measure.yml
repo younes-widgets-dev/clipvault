@@ -32,12 +32,14 @@ jobs:
             $p | Stop-Process -Force
           }
           Measure-App "$pwd\old\ClipVault.exe" "OLD"
-          reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v ClipVault /f 2>$null
+          Remove-Item "$env:APPDATA\ClipVault" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name ClipVault -ErrorAction SilentlyContinue
           Measure-App "$pwd\out\ClipVault.exe" "NEW"
           Start-Sleep 2
           Write-Host "RunKey:"; (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").ClipVault
           Write-Host "Approved:"; (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run").ClipVault -join ","
           Write-Host "StartupDelay:"; (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize" -ErrorAction SilentlyContinue).StartupDelayInMSec
-          Write-Host "Task:"; schtasks /query /tn "ClipVault_Logon" 2>&1
+          Write-Host "Task:"; cmd /c "schtasks /query /tn ClipVault_Logon 2>&1"
           Get-ChildItem "$env:APPDATA\ClipVault" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "file: $($_.Name)" }
           if (Test-Path "$env:APPDATA\ClipVault\startup.log") { Get-Content "$env:APPDATA\ClipVault\startup.log" }
+          exit 0
