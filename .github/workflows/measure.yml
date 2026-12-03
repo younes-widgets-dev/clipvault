@@ -36,10 +36,18 @@ jobs:
           Remove-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name ClipVault -ErrorAction SilentlyContinue
           Measure-App "$pwd\out\ClipVault.exe" "NEW"
           Start-Sleep 2
-          Write-Host "RunKey:"; (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").ClipVault
-          Write-Host "Approved:"; (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run").ClipVault -join ","
-          Write-Host "StartupDelay:"; (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize" -ErrorAction SilentlyContinue).StartupDelayInMSec
-          Write-Host "Task:"; cmd /c "schtasks /query /tn ClipVault_Logon 2>&1"
+          $ErrorActionPreference = 'Continue'
+          Write-Host "---- autostart check"
+          cmd /c 'reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ClipVault 2>&1'
+          cmd /c 'reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run /v ClipVault 2>&1'
+          cmd /c 'reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize /v StartupDelayInMSec 2>&1'
+          cmd /c 'schtasks /query /tn ClipVault_Logon 2>&1'
           Get-ChildItem "$env:APPDATA\ClipVault" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "file: $($_.Name)" }
           if (Test-Path "$env:APPDATA\ClipVault\startup.log") { Get-Content "$env:APPDATA\ClipVault\startup.log" }
+          Write-Host "---- simulate logon: stop app, launch exactly like the Run entry"
+          Get-Process ClipVault -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          $cmdline = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).ClipVault
+          Write-Host "RUNCMD $cmdline"
+          if ($cmdline) { Start-Process cmd -ArgumentList "/c start `"`" $cmdline" -WindowStyle Hidden; Start-Sleep 5; $a = Get-Process ClipVault -ErrorAction SilentlyContinue; Write-Host "RESULT logon-launch running=$([bool]$a)" } else { Write-Host "RESULT logon-launch NO RUN ENTRY" }
           exit 0
