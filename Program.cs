@@ -95,6 +95,11 @@ namespace ClipVault
         public int MaxItems { get; set; } = 500;
         public bool ShowTimestamps { get; set; } = true;
         public bool StartupInit { get; set; } = false;
+        public bool PauseCapture { get; set; } = false;
+        public bool SkipSensitive { get; set; } = true;
+        public int MaxTextLen { get; set; } = 0;
+        public bool ClearOnExit { get; set; } = false;
+        public bool SaveImages { get; set; } = true;
     }
 
     public static class Settings
@@ -272,6 +277,9 @@ namespace ClipVault
             var menu = new ContextMenuStrip();
             menu.Items.Add("Open history  (Ctrl+Shift+V)", null, (s, e) => ShowHistory());
             menu.Items.Add("Settings...", null, (s, e) => OpenSettings());
+            var pauseItem = new ToolStripMenuItem("Pause capturing") { Checked = Settings.Current.PauseCapture, CheckOnClick = true };
+            pauseItem.CheckedChanged += (s, e) => { Settings.Current.PauseCapture = pauseItem.Checked; Settings.Save(); };
+            menu.Items.Add(pauseItem);
             menu.Items.Add(new ToolStripSeparator());
             startupItem = new ToolStripMenuItem("Run at Windows startup") { Checked = IsStartupEnabled(), CheckOnClick = true };
             startupItem.CheckedChanged += (s, e) => SetStartup(startupItem.Checked);
@@ -305,12 +313,14 @@ namespace ClipVault
         {
             try
             {
+                if (Settings.Current.PauseCapture) return;
                 IDataObject data = Clipboard.GetDataObject();
                 if (data == null) return;
+                if (Settings.Current.SkipSensitive && (data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") || data.GetDataPresent("Clipboard Viewer Ignore"))) return;
                 if (data.GetDataPresent(DataFormats.UnicodeText))
                 {
                     string? t = data.GetData(DataFormats.UnicodeText) as string;
-                    if (!string.IsNullOrWhiteSpace(t))
+                    if (!string.IsNullOrWhiteSpace(t) && (Settings.Current.MaxTextLen <= 0 || t.Length <= Settings.Current.MaxTextLen))
                     {
                         Store.Add(new ClipEntry { Id = Guid.NewGuid().ToString("N"), Time = DateTime.Now, Kind = "text", Text = t!, Hash = Store.HashText(t!) });
                         historyForm?.RefreshList();
@@ -328,7 +338,7 @@ namespace ClipVault
                 }
                 else if (data.GetDataPresent(DataFormats.Bitmap))
                 {
-                    if (data.GetData(DataFormats.Bitmap) is Bitmap bmp)
+                    if (Settings.Current.SaveImages && data.GetData(DataFormats.Bitmap) is Bitmap bmp)
                     {
                         string fname = Guid.NewGuid().ToString("N") + ".png";
                         bmp.Save(Path.Combine(Store.ImgDir, fname), System.Drawing.Imaging.ImageFormat.Png);
@@ -416,6 +426,7 @@ namespace ClipVault
 
         private void ExitApp()
         {
+            if (Settings.Current.ClearOnExit) { try { Store.Entries = Store.Entries.Where(x => x.Pinned).ToList(); Store.Save(); } catch { } }
             tray.Visible = false;
             listener.DisposeListener();
             Application.Exit();
@@ -428,7 +439,8 @@ namespace ClipVault
         public event Action? SettingsSaved;
         private ComboBox themeBox, accentBox;
         private NumericUpDown opacityNum, fontNum, widthNum, heightNum, listWidthNum, maxItemsNum;
-        private CheckBox topMostChk, rememberPosChk, startupChk, timestampsChk;
+        private CheckBox topMostChk, rememberPosChk, startupChk, timestampsChk, pauseChk, sensChk, clearExitChk, imagesChk;
+        private NumericUpDown maxLenNum;
 
         private static readonly (string Name, string Hex)[] Accents = new[]
         {
@@ -439,13 +451,13 @@ namespace ClipVault
         public SettingsForm()
         {
             Text = "ClipVault Settings";
-            Width = 420; Height = 560;
+            Width = 440; Height = 760; AutoScroll = true;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
 
             var s = Settings.Current;
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 13, Padding = new Padding(12), AutoSize = true };
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 19, Padding = new Padding(12), AutoSize = true };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
 
@@ -501,6 +513,17 @@ namespace ClipVault
             startupChk = new CheckBox { Text = "Run at Windows startup", Checked = IsStartupEnabled(), AutoSize = true };
             panel.Controls.Add(startupChk, 1, row); row++;
 
+            maxLenNum = new NumericUpDown { Minimum = 0, Maximum = 10000000, Increment = 1000, Value = Cl(s.MaxTextLen, 0, 10000000) };
+            addRow("Skip copies longer than (chars, 0 = no limit)", maxLenNum);
+            pauseChk = new CheckBox { Text = "Pause capturing", Checked = s.PauseCapture, AutoSize = true };
+            panel.Controls.Add(pauseChk, 1, row); row++;
+            sensChk = new CheckBox { Text = "Skip copies from password managers", Checked = s.SkipSensitive, AutoSize = true };
+            panel.Controls.Add(sensChk, 1, row); row++;
+            imagesChk = new CheckBox { Text = "Save copied images", Checked = s.SaveImages, AutoSize = true };
+            panel.Controls.Add(imagesChk, 1, row); row++;
+            clearExitChk = new CheckBox { Text = "Clear unpinned history when ClipVault exits", Checked = s.ClearOnExit, AutoSize = true };
+            panel.Controls.Add(clearExitChk, 1, row); row++;
+
             var saveBtn = new Button { Text = "Save", Width = 110, Height = 32 };
             saveBtn.Click += (sender, e) =>
             {
@@ -515,6 +538,7 @@ namespace ClipVault
                 s.AlwaysOnTop = topMostChk.Checked;
                 s.RememberPosition = rememberPosChk.Checked;
                 s.ShowTimestamps = timestampsChk.Checked;
+                s.MaxTextLen = (int)maxLenNum.Value; s.PauseCapture = pauseChk.Checked; s.SkipSensitive = sensChk.Checked; s.SaveImages = imagesChk.Checked; s.ClearOnExit = clearExitChk.Checked;
                 TrayApp.SetStartup(startupChk.Checked);
                 Settings.Save();
                 SettingsSaved?.Invoke();
