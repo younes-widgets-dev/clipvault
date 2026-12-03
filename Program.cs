@@ -291,7 +291,7 @@ namespace ClipVault
             tray = new NotifyIcon
             {
                 Text = "ClipVault - clipboard history",
-                Icon = SystemIcons.Application,
+                Icon = Common.AppIcon.Get(),
                 ContextMenuStrip = menu,
                 Visible = true
             };
